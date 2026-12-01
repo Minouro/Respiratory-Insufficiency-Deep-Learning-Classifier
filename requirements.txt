@@ -1,0 +1,12 @@
+numpy
+pandas
+scipy
+librosa
+soxr
+textgrid
+tqdm
+matplotlib
+scikit-learn
+torch
+torchlibrosa
+noisereduce
