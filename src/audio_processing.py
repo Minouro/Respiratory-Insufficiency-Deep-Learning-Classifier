@@ -6,10 +6,7 @@ from src.config import SR_PANNS
 
 
 def bandpass_filter(y, sr, low=50.0, high=14000.0, order=4):
-    # PANNs (Seção VI-A)
-    # "The lower and upper cut-off frequencies of the mel banks
-    # are set to 50 Hz and 14 kHz to remove low frequency noise
-    # and the aliasing effects."
+    # PANNs (Seção VI-A): cortes de 50 Hz e 14 kHz nos filtros mel.
     nyq = 0.5 * sr
     sos = butter(order, [low / nyq, high / nyq], btype="band", output="sos")
     return sosfiltfilt(sos, y)
@@ -26,22 +23,20 @@ def normalize_rms(y, target_rms=0.1, max_peak=0.99):
     return y
 
 
-def preprocess_audio(wav_path, start_time, end_time, sr=SR_PANNS):
-    # Carrega em 32 kHz mono, limpa ruído, corta em [start_time:end_time] e normaliza.
+def preprocess_audio(wav_path, start_time=None, end_time=None, sr=SR_PANNS):
     y, sr = librosa.load(wav_path, sr=sr, mono=True, res_type="soxr_hq")
-    # "we convert all audio clips to monophonic and resample them to 32 kHz."
-    
+
     if len(y) < int(0.25 * sr):
         return None
 
-    y = y - np.mean(y)                          # Remove DC offset
-    y = bandpass_filter(y, sr, 50.0, 14000.0)   # Faixa útil do PANNs
-    y = nr.reduce_noise(y=y, sr=sr)             # Redução espectral de ruído
+    y = y - np.mean(y)
+    y = bandpass_filter(y, sr, 50.0, 14000.0)
+    y = nr.reduce_noise(y=y, sr=sr)
 
-    # Corte entre a primeira e a última locução (sem pausas nas pontas)
-    start_sample = max(0, int(start_time * sr))
-    end_sample = min(len(y), int(end_time * sr))
-    y = y[start_sample:end_sample]
+    if start_time is not None and end_time is not None:
+        start_sample = max(0, int(start_time * sr))
+        end_sample = min(len(y), int(end_time * sr))
+        y = y[start_sample:end_sample]
 
     if len(y) < int(0.2 * sr):
         return None
@@ -51,7 +46,7 @@ def preprocess_audio(wav_path, start_time, end_time, sr=SR_PANNS):
 
 
 def extract_pause_vector(tg, start_time, end_time, num_parts=100):
-    # Retorna (0 = locução, 1 = pausa).
+    # Retorna vetor (0 = locução, 1 = pausa) no tempo normalizado de [start_time, end_time].
     duration = end_time - start_time
     pauses = np.zeros(num_parts, dtype=np.float32)
     if duration <= 0:
@@ -67,7 +62,7 @@ def extract_pause_vector(tg, start_time, end_time, num_parts=100):
         rel_end = min(duration, interval.maxTime - start_time)
 
         i0 = max(0, min(num_parts - 1, int((rel_start / duration) * num_parts)))
-        i1 = max(0, min(num_parts, int((rel_end / duration) * num_parts)))
+        i1 = max(0, min(num_parts, int(np.ceil((rel_end / duration) * num_parts))))
         if i1 > i0:
             pauses[i0:i1] = 1.0
 

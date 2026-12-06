@@ -5,7 +5,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torchlibrosa.stft import Spectrogram, LogmelFilterBank
 
-from src.config import SR_PANNS, URL_CNN14, CKPT_CNN14
+from src.config import SR_PANNS, URL_CNN14, CKPT_CNN14, NUM_PARTS
 
 
 def download_cnn14(ckpt_path=CKPT_CNN14, url=URL_CNN14):
@@ -33,21 +33,19 @@ class ConvBlock(nn.Module):
 
 
 class PANNsCNN14(nn.Module):
-    # g(x -> c): PANNs CNN14 pré-treinada no AudioSet adaptada para 100 conceitos.
 
-    def __init__(self, num_concepts=100, pretrained_path=CKPT_CNN14):
+    HOP = 320
+    TIME_POOL_FACTOR = 8
+
+    def __init__(self, num_concepts=NUM_PARTS, pretrained_path=CKPT_CNN14, freeze_bn=True, freeze_blocks=0):
         super().__init__()
-        # PANNs (Seção VI-A)
-        # "STFT is applied on the waveforms with a Hamming window of size 1024 [33]
-        # and a hop size of 320 samples. (...) we apply 64 mel filter banks to calculate
-        # the log mel spectrogram. The lower and upper cut-off frequencies of the mel
-        # banks are set to 50 Hz and 14 kHz (...) We use the torchlibrosa, a PyTorch
-        # implementation of functions of librosa [46] to build log mel spectrogram
-        # extraction into PANNs. (...) The extra one frame is caused by applying the
-        # 'centre' argument when calculating STFT."
-        # Parâmetros em https://github.com/qiuqiangkong/audioset_tagging_cnn
+        self.num_concepts = num_concepts
+        self.freeze_bn = freeze_bn
+        self.freeze_blocks = freeze_blocks
+
+    
         self.spectrogram_extractor = Spectrogram(
-            n_fft=1024, hop_length=320, win_length=1024,
+            n_fft=1024, hop_length=self.HOP, win_length=1024,
             window="hann", center=True, pad_mode="reflect", freeze_parameters=True
         )
         self.logmel_extractor = LogmelFilterBank(
@@ -55,12 +53,6 @@ class PANNsCNN14(nn.Module):
             ref=1.0, amin=1e-10, top_db=None, freeze_parameters=True
         )
 
-        # "The 10 and 14-layer CNNs consist of 4 and 6 convolutional layers [blocks],
-        # respectively (...). Each convolutional block consists of 2 convolutional layers
-        # with a kernel size of 3x3. Batch normalization [36] is applied between each
-        # convolutional layer, and the ReLU nonlinearity [37] is used to speed up and
-        # stabilize the training. We apply average pooling of size of 2x2 to each convolutional
-        # block for downsampling"
         self.bn0 = nn.BatchNorm2d(64)
         self.conv_block1 = ConvBlock(1, 64)
         self.conv_block2 = ConvBlock(64, 128)
@@ -69,66 +61,108 @@ class PANNsCNN14(nn.Module):
         self.conv_block5 = ConvBlock(512, 1024)
         self.conv_block6 = ConvBlock(1024, 2048)
 
-        self.fc1 = nn.Linear(2048, 2048)
-        self.fc_concepts = nn.Linear(2048, num_concepts)
-
-        # PANNS (Seção V)
-        # "A PANN is used for a new task, except the final fully-connected layer.
-        # All parameters are initialized from the PANN, except the final fully-connected
-        # layer which is randomly initialized. All parameters are fine-tuned on D_NewTask.
+        self.fc1 = nn.Linear(2048, 2048)       
+        self.fc_concepts = nn.Linear(2048, 1) 
 
         if pretrained_path and Path(pretrained_path).exists():
             ckpt = torch.load(pretrained_path, map_location="cpu", weights_only=False)
             weights = ckpt["model"]
             weights.pop("fc_audioset.weight", None)
             weights.pop("fc_audioset.bias", None)
-            self.load_state_dict(weights, strict=False)
-            print("Pesos pré-treinados da PANNs CNN14 carregados.")
+            missing, unexpected = self.load_state_dict(weights, strict=False)
+            expected_missing = {"fc_concepts.weight", "fc_concepts.bias"}
+            bad_missing = set(missing) - expected_missing
+            if bad_missing or unexpected:
+                raise RuntimeError(
+                    f"Checkpoint PANNs incompatível. Faltando: {sorted(bad_missing)} | "
+                    f"Inesperadas: {sorted(unexpected)}"
+                )
+            print("Pesos pré-treinados da PANNs CNN14 carregados (só fc_concepts é nova).")
+        else:
+            print("AVISO: checkpoint PANNs não encontrado; treinando do zero.")
 
-    def forward(self, waveform):
+        if freeze_blocks > 0:
+            blocks = [self.conv_block1, self.conv_block2, self.conv_block3,
+                      self.conv_block4, self.conv_block5, self.conv_block6]
+            for p in self.bn0.parameters():
+                p.requires_grad = False
+            for blk in blocks[:freeze_blocks]:
+                for p in blk.parameters():
+                    p.requires_grad = False
+
+    def train(self, mode=True):
+        super().train(mode)
+        if self.freeze_bn and mode:
+            for m in self.modules():
+                if isinstance(m, nn.BatchNorm2d):
+                    m.eval()
+        return self
+
+    def head_parameters(self):
+        return list(self.fc_concepts.parameters())
+
+    def backbone_parameters(self):
+        head_ids = {id(p) for p in self.head_parameters()}
+        return [p for p in self.parameters() if p.requires_grad and id(p) not in head_ids]
+
+    def _valid_frames(self, lengths, t_out):
+        frames_in = 1 + lengths // self.HOP
+        valid = torch.ceil(frames_in.float() / self.TIME_POOL_FACTOR).long()
+        return valid.clamp(min=1, max=t_out)
+
+    def forward(self, waveform, lengths=None):
+        if lengths is None:
+            lengths = torch.full((waveform.shape[0],), waveform.shape[1],
+                                 dtype=torch.long, device=waveform.device)
+
         x = self.spectrogram_extractor(waveform)
         x = self.logmel_extractor(x)
 
         x = self.bn0(x.transpose(1, 3)).transpose(1, 3)
 
-        for block in [self.conv_block1, self.conv_block2, self.conv_block3, self.conv_block4, self.conv_block5]:
-            x = block(x, pool_size=(2, 2))
+        pools = [(2, 2), (2, 2), (2, 2), (1, 2), (1, 2)]
+        blocks = [self.conv_block1, self.conv_block2, self.conv_block3,
+                  self.conv_block4, self.conv_block5]
+        for i, (block, pool) in enumerate(zip(blocks, pools)):
+            if i < self.freeze_blocks:
+                with torch.no_grad():
+                    x = block(x, pool_size=pool)
+            else:
+                x = block(x, pool_size=pool)
             x = F.dropout(x, p=0.2, training=self.training)
 
         x = self.conv_block6(x, pool_size=(1, 1))
         x = F.dropout(x, p=0.2, training=self.training)
 
-        # Global pooling (média na frequência + soma de max e média no tempo)
+        x = torch.mean(x, dim=3).transpose(1, 2)
 
-        # PANNs (Seção II-A2)
-        # "Global pooling is applied after the last convolutional layer to summarize
-        # the feature maps into a fixed-length vector. (...) To combine their advantages,
-        # we sum the averaged and maximized vectors. (...) In this work, we add an extra
-        # fully-connected layer to the fixed length vectors to extract embedding features".
-
-        x = torch.mean(x, dim=3)
-        x = torch.max(x, dim=2)[0] + torch.mean(x, dim=2)
-
-        # "Dropout [38] is applied after each downsampling operation and
-        # fully connected layers to prevent systems from overfitting."
         x = F.dropout(x, p=0.5, training=self.training)
         x = F.relu_(self.fc1(x))
         x = F.dropout(x, p=0.5, training=self.training)
-        return self.fc_concepts(x)
+        frame_logits = self.fc_concepts(x).squeeze(-1)
+
+        valid = self._valid_frames(lengths, frame_logits.shape[1])
+        out = []
+        for b in range(frame_logits.shape[0]):
+            seq = frame_logits[b, : valid[b]].view(1, 1, -1)
+            if seq.shape[-1] == 1:
+                seq = seq.expand(1, 1, 2)
+            out.append(F.interpolate(seq, size=self.num_concepts, mode="linear",
+                                     align_corners=False))
+        return torch.cat(out, dim=0).squeeze(1)
 
 
 class TaskMLP(nn.Module):
-    # f(c -> y): MLP de 3 camadas (dimensão 50) do artigo CBM.
-    # "Subsequently, there is a 3-layer MLP, with a dimensionality of 50 
-    # for the first two layers,that is used to regress to the final KLG y.
-
-    def __init__(self, num_concepts=100):
+    # f(c -> y): MLP de 3 camadas (dimensão 50 nas duas primeiras) do artigo CBM.
+    def __init__(self, num_concepts=NUM_PARTS, dropout=0.2):
         super().__init__()
         self.net = nn.Sequential(
             nn.Linear(num_concepts, 50),
             nn.ReLU(),
+            nn.Dropout(dropout),
             nn.Linear(50, 50),
             nn.ReLU(),
+            nn.Dropout(dropout),
             nn.Linear(50, 1),
         )
 

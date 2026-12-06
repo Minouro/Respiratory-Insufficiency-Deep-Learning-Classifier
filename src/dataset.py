@@ -24,9 +24,9 @@ def read_csv(path):
 
 
 def index_files(folder, extension):
-    # Mapeia ID normalizado -> caminho completo para todos os arquivos com a extensão.
     folder = Path(folder)
     if not folder.exists():
+        print(f"AVISO: pasta não encontrada: {folder}")
         return {}
 
     files = {}
@@ -38,12 +38,11 @@ def index_files(folder, extension):
 
 
 def find_match(key, mapping):
-    # Busca exata por ID; se não achar, tenta correspondência por prefixo.
     if key in mapping:
         return mapping[key]
-    for candidate, value in mapping.items():
-        if candidate.startswith(key) or key.startswith(candidate):
-            return value
+    candidates = [v for c, v in mapping.items() if c.startswith(key) or key.startswith(c)]
+    if len(candidates) == 1:
+        return candidates[0]
     return None
 
 
@@ -65,19 +64,23 @@ def load_or_extract_dataset(df, audio_dir, tg_dir, col_id, col_label, label_map,
             csv_rows[normalize_id(row[id_col])] = row
 
     samples = []
+    n_no_match = 0
     for key, tg_path in tg_files.items():
         row = find_match(key, csv_rows)
         wav_path = find_match(key, audio_files)
         if row is None or wav_path is None:
+            n_no_match += 1
             continue
 
         label_str = str(row.get(col_label)).strip().upper()
         if label_str in label_map:
-            samples.append((tg_path, wav_path, label_map[label_str]))
+            split_val = str(row["split"]) if "split" in row and pd.notna(row["split"]) else "trainval"
+            samples.append((key, tg_path, wav_path, label_map[label_str], split_val))
 
-    waveforms, pauses_list, labels = [], [], []
+    waveforms, pauses_list, labels, ids, splits = [], [], [], [], []
+    n_err = n_short = 0
 
-    for tg_path, wav_path, label in tqdm(samples, desc=title):
+    for key, tg_path, wav_path, label, split_val in tqdm(samples, desc=title):
         try:
             tg = TextGrid.fromFile(tg_path)
             speech_intervals = [
@@ -85,57 +88,90 @@ def load_or_extract_dataset(df, audio_dir, tg_dir, col_id, col_label, label_map,
                 if iv.mark.strip().upper() not in ("X", "", "PAUSA")
             ]
             if not speech_intervals:
+                n_short += 1
                 continue
 
             st = speech_intervals[0].minTime
             et = speech_intervals[-1].maxTime
             if (et - st) < 0.2:
+                n_short += 1
                 continue
 
             wav = preprocess_audio(wav_path, st, et)
             if wav is None:
+                n_short += 1
                 continue
 
             waveforms.append(wav)
             pauses_list.append(extract_pause_vector(tg, st, et, NUM_PARTS))
             labels.append(label)
-        except Exception:
+            ids.append(key)
+            splits.append(split_val)
+        except Exception as e:
+            n_err += 1
+            print(f"  [{title}] erro em {key}: {type(e).__name__}: {e}")
             continue
 
     data = {
         "waveforms": waveforms,
         "concepts": np.array(pauses_list, dtype=np.float32),
         "labels": np.array(labels, dtype=np.int64),
+        "ids": ids,
+        "splits": splits,
     }
 
     with open(cache_path, "wb") as f:
         pickle.dump(data, f)
 
-    print(f"[{title}] Cache salvo em {cache_path} ({len(waveforms)} áudios)\n")
+    print(
+        f"[{title}] {len(waveforms)} áudios válidos | sem correspondência: {n_no_match} | "
+        f"curtos/sem fala: {n_short} | erros: {n_err}"
+    )
+    print(f"[{title}] Cache salvo em {cache_path}\n")
     return data
 
 
 class WaveformDataset(Dataset):
-    # Padroniza cada áudio para 10 segundos (320.000 amostras a 32 kHz).
 
-    def __init__(self, waveforms, concepts, target_len=TARGET_SAMPLES):
-        # "We pad the audio clips to 10 seconds with
-        # silence if they are shorter than 10 seconds."
+    def __init__(self, waveforms, concepts, target_len=TARGET_SAMPLES, augment=False):
         self.waveforms = waveforms
         self.concepts = concepts
         self.target_len = target_len
+        self.augment = augment
 
     def __len__(self):
         return len(self.waveforms)
 
+    def _augment(self, wav):
+        if np.random.rand() < 0.5:
+            gain_db = np.random.uniform(-6, 6)
+            wav = wav * (10 ** (gain_db / 20))
+        if np.random.rand() < 0.5:
+            snr_db = np.random.uniform(15, 40)
+            power = np.mean(wav ** 2) + 1e-12
+            noise_power = power / (10 ** (snr_db / 10))
+            wav = wav + np.random.randn(len(wav)).astype(np.float32) * np.sqrt(noise_power)
+        return np.clip(wav, -1.0, 1.0).astype(np.float32)
+
     def __getitem__(self, idx):
         wav = self.waveforms[idx]
-        if len(wav) < self.target_len:
-            wav = np.pad(wav, (0, self.target_len - len(wav)), mode="constant")
-        else:
-            wav = wav[: self.target_len]
+        length = len(wav)
+        if self.augment:
+            wav = self._augment(wav)
+        return (
+            torch.tensor(wav, dtype=torch.float32),
+            torch.tensor(self.concepts[idx], dtype=torch.float32),
+            torch.tensor(length, dtype=torch.long),
+        )
 
-        return torch.tensor(wav, dtype=torch.float32), torch.tensor(self.concepts[idx], dtype=torch.float32)
+
+def pad_collate(batch):
+    wavs, concepts, lengths = zip(*batch)
+    max_len = max(int(max(lengths)), 1024)
+    padded = torch.zeros(len(wavs), max_len)
+    for i, w in enumerate(wavs):
+        padded[i, : len(w)] = w
+    return padded, torch.stack(concepts), torch.stack(lengths)
 
 
 def filter_asma_scenario(waveforms, concepts, labels, scenario):

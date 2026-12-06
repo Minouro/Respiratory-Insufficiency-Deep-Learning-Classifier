@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.ipynb_checkpoints/
+cache/
+checkpoints/
+outputs/
+*.pkl
+*.pth
+*.wav
+*.csv
+*.TextGrid

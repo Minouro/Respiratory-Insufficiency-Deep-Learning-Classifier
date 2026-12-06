@@ -4,6 +4,7 @@ import numpy as np
 import torch
 
 SEED = 42
+SEEDS = [42]
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # Pastas do projeto
@@ -18,58 +19,61 @@ OUTPUTS_DIR.mkdir(exist_ok=True)
 
 # Parâmetros PANNs
 SR_PANNS = 32000
-# "we convert all audio clips to monophonic and
-# resample them to 32 kHz" e "To begin with, we
-# resample all audio recordings to 32 kHz, and
-# convert them to monophonic to be consistent with
-# the PANNs trained on AudioSet."
+# "we convert all audio clips to monophonic and resample them to 32 kHz"
 
 DURATION_SEC = 10
-# "We pad the audio clips to 10 seconds with silence
-# if they are shorter than 10 seconds."
+# "We pad the audio clips to 10 seconds with silence if they are shorter than 10 seconds."
 
 TARGET_SAMPLES = SR_PANNS * DURATION_SEC
 
+# Resolução do vetor de pausas no tempo normalizado t in [0, 1] (artigo ENEGEP)
 NUM_PARTS = 100
-# "we simply resize one of the layers to match the number of concepts provided".
 
-# Checkpoint PANNs CNN14
-# Acesso em https://github.com/qiuqiangkong/audioset_tagging_cnn
+# Versão do pré-processamento: entra no nome do cache. Mude ao alterar qualquer
+# parâmetro de audio_processing.py / extração de pausas, para invalidar caches antigos.
+PREPROC_VERSION = "v3"
+
+# Checkpoint PANNs CNN14 (https://github.com/qiuqiangkong/audioset_tagging_cnn)
 URL_CNN14 = "https://zenodo.org/record/3987831/files/Cnn14_mAP%3D0.431.pth?download=1"
 CKPT_CNN14 = CHECKPOINTS_DIR / "Cnn14_mAP=0.431.pth"
-# "CNN14 system achieves an mAP of 0.431"
-# "We adopt the CNN14 system for transfer learning to provide a fair
-# comparison with other CNN based systems for audio pattern recognition."
 
 # Caminhos das bases
 FASE1_CSVS = ["metadata_train.csv", "metadata_eval.csv", "metadata_test.csv"]
 FASE1_AUDIO_DIR = "audios_fase_1"
-FASE1_TG_DIR = "AudiosPYIN/lote_01/textgrids_fase_1_PYIN"
-CACHE_FASE1 = CACHE_DIR / "fase1_panns.pkl"
+FASE1_TG_DIR = "textgrids_fase_1_PYIN"
+CACHE_FASE1 = CACHE_DIR / f"fase1_panns_{PREPROC_VERSION}.pkl"
 
 ASMA_CSV = "df_asma_ir.csv"
 ASMA_AUDIO_DIR = "audios_asma"
-ASMA_TG_DIR = "AudiosPYIN/lote_01/textgrids_asma_atualizado"
-CACHE_ASMA = CACHE_DIR / "asma_panns.pkl"
+ASMA_TG_DIR = "textgrids_asma_atualizado"
+CACHE_ASMA = CACHE_DIR / f"asma_panns_{PREPROC_VERSION}.pkl"
 
 VAL_SPLIT = 0.2
-# "Since the original dataset only has train and test sets, we randomly
-# split 20% of the data from the official train set to make a validation set."
 
+# ---- Estágio 1: g(x -> c) ----
 EPOCHS_G = 30
-# "The network is trained for 30 epochs with early stopping".
-
-BATCH_SIZE_G = 16
-# PANNs usa 32 em uma GPU Tesla V100 32GB
-# CBM usa 8 no OAI e 64 no CUB
-
+BATCH_SIZE_G = 8
 LR_G = 1e-4
-# PANNs usa 0.001
-# CBM usa [0.00005, 0.0005, 0.005]
 
-EPOCHS_F = 30
+FREEZE_BN_G = True
+FREEZE_EARLY_BLOCKS = 2
+BACKBONE_LR_FACTOR = 0.1
+PATIENCE_G = 8
+
+# ---- Estágio 2: f(c -> y) ----
+EPOCHS_F = 60
 BATCH_SIZE_F = 32
 LR_F = 5e-4
+PATIENCE_F = 15
+
+CONCEPT_THRESHOLD = 0.5
+THRESHOLD_GRID = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7]
+
+CONCEPT_POS_WEIGHT_POWER = 0.5
+POS_WEIGHT_MAX = 20.0
+
+USE_OFFICIAL_P1_TEST = True
+INTERVENTION_GROUP_SIZE = 10
 
 
 def set_seed(seed=SEED):
