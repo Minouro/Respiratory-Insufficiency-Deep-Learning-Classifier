@@ -45,7 +45,7 @@ CACHE_ASMA = CACHE_DIR / f"asma_panns_{PREPROC_VERSION}.pkl"
 
 VAL_SPLIT = 0.2
 
-# ---- Estágio 1: g(x -> c) ----
+# g(x -> c)
 EPOCHS_G = 30
 BATCH_SIZE_G = 8
 LR_G = 1e-4
@@ -55,7 +55,7 @@ FREEZE_EARLY_BLOCKS = 2
 BACKBONE_LR_FACTOR = 0.1
 PATIENCE_G = 8
 
-# ---- Estágio 2: f(c -> y) ----
+# f(c -> y)
 EPOCHS_F = 60
 BATCH_SIZE_F = 32
 LR_F = 5e-4

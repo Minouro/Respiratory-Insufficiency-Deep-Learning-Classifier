@@ -7,7 +7,9 @@ from torchlibrosa.stft import Spectrogram, LogmelFilterBank
 
 from src.config import SR_PANNS, URL_CNN14, CKPT_CNN14, NUM_PARTS
 
-
+ # "Our proposed CNN14: mAP 0.431, AUC 0.973, d-prime 2.732" — PANNs, Tabela IV, pág. 6
+ # "We adopt the CNN14 system for transfer learning to provide a fair comparison with other
+ # CNN based systems for audio pattern recognition." — PANNs, Seção VI-D, pág. 10
 def download_cnn14(ckpt_path=CKPT_CNN14, url=URL_CNN14):
     ckpt_path = Path(ckpt_path)
     if not ckpt_path.exists():
@@ -43,6 +45,12 @@ class PANNsCNN14(nn.Module):
         self.freeze_bn = freeze_bn
         self.freeze_blocks = freeze_blocks
 
+        # "CNNs adopted for audio tagging [3] [20] often use log mel
+        # spectrograms as input [3] [20]. Short time Fourier transforms (STFTs)
+        # are applied to time-domain waveforms to calculate spectrograms.
+        # Then, mel filter banks are applied to the spectrograms, followed by a
+        # logarithmic operation to extract log mel spectrograms [3] [20]."
+
         self.spectrogram_extractor = Spectrogram(
             n_fft=1024, hop_length=self.HOP, win_length=1024,
             window="hann", center=True, pad_mode="reflect", freeze_parameters=True
@@ -52,6 +60,13 @@ class PANNsCNN14(nn.Module):
             ref=1.0, amin=1e-10, top_db=None, freeze_parameters=True
         )
 
+        # "The 10 and 14-layer CNNs consist of 4 and 6 convolutional layers [blocks],
+        # respectively, inspired by the VGG-like CNNs [35]. Each convolutional block consists of
+        # 2 convolutional layers with a kernel size of 3 x 3. Batch normalization [36] is
+        # applied between each convolutional layer, and the ReLU nonlinearity [37] is used to
+        # speed up and stabilize the training. We apply average pooling of size of 2 x 2
+        # to each convolutional block for downsampling, as 2 x 2 average pooling has been
+        # shown to outperform 2 x 2 max pooling [33]."
         self.bn0 = nn.BatchNorm2d(64)
         self.conv_block1 = ConvBlock(1, 64)
         self.conv_block2 = ConvBlock(64, 128)
@@ -60,6 +75,11 @@ class PANNsCNN14(nn.Module):
         self.conv_block5 = ConvBlock(512, 1024)
         self.conv_block6 = ConvBlock(1024, 2048)
 
+
+        # "In this work, we add an extra fully-connected layer to the fixed
+        # length vectors to extract embedding features which can further increase
+        # their representation ability. (...) Dropout [38] is applied after each
+        # downsampling operation and fully connected layers to prevent systems from overfitting."
         self.fc1 = nn.Linear(2048, 2048)
         self.fc_concepts = nn.Linear(2048, 1)
 
@@ -76,11 +96,13 @@ class PANNsCNN14(nn.Module):
                     f"Checkpoint PANNs incompatível. Faltando: {sorted(bad_missing)} | "
                     f"Inesperadas: {sorted(unexpected)}"
                 )
-            print("Pesos pré-treinados da PANNs CNN14 carregados (só fc_concepts é nova).")
+            print("Pesos pré-treinados da PANNs CNN14 carregados.")
         else:
             print("AVISO: checkpoint PANNs não encontrado; treinando do zero.")
 
         if freeze_blocks > 0:
+            # "layers fine-tuned"
+            # Congelar camadas evita sobreajuste quando a base nova tem poucos exemplos por classe.
             blocks = [self.conv_block1, self.conv_block2, self.conv_block3,
                       self.conv_block4, self.conv_block5, self.conv_block6]
             for p in self.bn0.parameters():
@@ -153,6 +175,9 @@ class PANNsCNN14(nn.Module):
 
 class TaskMLP(nn.Module):
     # f(c -> y): MLP de 3 camadas (dimensão 50 nas duas primeiras) do artigo CBM.
+    # "we learn g, which goes from x -> c by fine-tuning a pretrained
+    # ResNet-18 model (He et al., 2016), and we learn f, which goes from c -> y by
+    # training a small 3-layer multi-layer perceptron."
     def __init__(self, num_concepts=NUM_PARTS, dropout=0.2):
         super().__init__()
         self.net = nn.Sequential(
