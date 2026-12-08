@@ -169,7 +169,7 @@ def main():
     ax.legend(fontsize=8)
     ax.grid(alpha=0.3)
     plt.tight_layout()
-    plt.savefig(OUTPUTS_DIR / "curva_intervencao.png" if False else config.OUTPUTS_DIR / "curva_intervencao.png", dpi=300)
+    plt.savefig(config.OUTPUTS_DIR / "curva_intervencao.png", dpi=300)
     plt.close(fig)
 
     print(f"\nResultados salvos em {config.OUTPUTS_DIR}")

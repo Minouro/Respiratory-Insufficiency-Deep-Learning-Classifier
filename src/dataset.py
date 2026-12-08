@@ -7,7 +7,7 @@ from torch.utils.data import Dataset
 from tqdm.auto import tqdm
 from textgrid import TextGrid
 
-from src.config import TARGET_SAMPLES, NUM_PARTS
+from src.config import NUM_PARTS
 from src.audio_processing import preprocess_audio, extract_pause_vector
 
 
@@ -133,10 +133,9 @@ def load_or_extract_dataset(df, audio_dir, tg_dir, col_id, col_label, label_map,
 
 class WaveformDataset(Dataset):
 
-    def __init__(self, waveforms, concepts, target_len=TARGET_SAMPLES, augment=False):
+    def __init__(self, waveforms, concepts, augment=False):
         self.waveforms = waveforms
         self.concepts = concepts
-        self.target_len = target_len
         self.augment = augment
 
     def __len__(self):

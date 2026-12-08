@@ -21,11 +21,6 @@ OUTPUTS_DIR.mkdir(exist_ok=True)
 SR_PANNS = 32000
 # "we convert all audio clips to monophonic and resample them to 32 kHz"
 
-DURATION_SEC = 10
-# "We pad the audio clips to 10 seconds with silence if they are shorter than 10 seconds."
-
-TARGET_SAMPLES = SR_PANNS * DURATION_SEC
-
 # Resolução do vetor de pausas no tempo normalizado t in [0, 1] (artigo ENEGEP)
 NUM_PARTS = 100
 

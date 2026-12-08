@@ -43,7 +43,6 @@ class PANNsCNN14(nn.Module):
         self.freeze_bn = freeze_bn
         self.freeze_blocks = freeze_blocks
 
-    
         self.spectrogram_extractor = Spectrogram(
             n_fft=1024, hop_length=self.HOP, win_length=1024,
             window="hann", center=True, pad_mode="reflect", freeze_parameters=True
@@ -61,8 +60,8 @@ class PANNsCNN14(nn.Module):
         self.conv_block5 = ConvBlock(512, 1024)
         self.conv_block6 = ConvBlock(1024, 2048)
 
-        self.fc1 = nn.Linear(2048, 2048)       
-        self.fc_concepts = nn.Linear(2048, 1) 
+        self.fc1 = nn.Linear(2048, 2048)
+        self.fc_concepts = nn.Linear(2048, 1)
 
         if pretrained_path and Path(pretrained_path).exists():
             ckpt = torch.load(pretrained_path, map_location="cpu", weights_only=False)
@@ -107,7 +106,7 @@ class PANNsCNN14(nn.Module):
 
     def _valid_frames(self, lengths, t_out):
         frames_in = 1 + lengths // self.HOP
-        valid = torch.ceil(frames_in.float() / self.TIME_POOL_FACTOR).long()
+        valid = frames_in // self.TIME_POOL_FACTOR
         return valid.clamp(min=1, max=t_out)
 
     def forward(self, waveform, lengths=None):
