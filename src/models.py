@@ -175,6 +175,10 @@ class PANNsCNN14(nn.Module):
 
 class TaskMLP(nn.Module):
     # f(c -> y): MLP de 3 camadas (dimensão 50 nas duas primeiras) do artigo CBM.
+
+    # "Subsequently, there is a 3-layer MLP, with a dimensionality of 50 for the
+    # first two layers, that is used to regress to the final KLG y."
+
     # "we learn g, which goes from x -> c by fine-tuning a pretrained
     # ResNet-18 model (He et al., 2016), and we learn f, which goes from c -> y by
     # training a small 3-layer multi-layer perceptron."
